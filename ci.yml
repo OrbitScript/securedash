@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.8", "3.10", "3.12"]
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Syntax check
+      run: |
+        python -m py_compile securedash/scanner.py   && echo "✅ scanner.py"
+        python -m py_compile securedash/dashboard.py && echo "✅ dashboard.py"
+
+    - name: Verify zero dependencies
+      run: |
+        python -c "
+        import ast
+        stdlib = {'re','ssl','socket','hashlib','datetime','ipaddress',
+                  'urllib','threading','dataclasses','typing','concurrent',
+                  'os','sys','time','shutil','json','string','math'}
+        for fname in ['securedash/scanner.py', 'securedash/dashboard.py']:
+            with open(fname) as f:
+                tree = ast.parse(f.read())
+            imports = [n.names[0].name.split('.')[0] for n in ast.walk(tree)
+                       if isinstance(n, ast.Import)]
+            imports += [n.module.split('.')[0] for n in ast.walk(tree)
+                        if isinstance(n, ast.ImportFrom) and n.module
+                        and not n.module.startswith('securedash')]
+            third = [i for i in imports if i not in stdlib and i != '__future__']
+            assert not third, f'{fname}: unexpected: {third}'
+        print('✅ Zero dependencies confirmed')
+        "
+
+    - name: Run tests
+      run: python tests/test_securedash.py
+
+    - name: Smoke — import
+      run: |
+        python -c "import securedash; print('version:', securedash.__version__)"
+
+    - name: Smoke — log analyzer
+      run: |
+        python -c "
+        from securedash.scanner import LogAnalyzer
+        log = '1.1.1.1 - - [10/Apr/2026:00:00:01 +0000] \"GET /../etc/passwd HTTP/1.1\" 404 0 \"-\" \"nikto\"'
+        r = LogAnalyzer().analyze(log)
+        assert len(r.anomalies) > 0
+        print('✅ Log analyzer:', len(r.anomalies), 'anomalies detected')
+        "
+
+    - name: Smoke — password policy
+      run: |
+        python -c "
+        from securedash.scanner import PasswordPolicyAuditor
+        r = PasswordPolicyAuditor().audit(min_length=16, require_upper=True,
+              require_lower=True, require_digit=True, require_special=True,
+              lockout_attempts=5, prevent_reuse=10, max_age_days=90)
+        assert r.grade in ('A','B')
+        print('✅ Password policy grade:', r.grade, 'score:', r.score)
+        "
+
+    - name: Smoke — port scanner localhost
+      run: |
+        python -c "
+        from securedash.scanner import PortScanner
+        r = PortScanner(timeout=0.3).scan('127.0.0.1', ports=[80,443,22,9999])
+        print('✅ Port scan:', len(r.ports), 'ports checked,', len(r.open_ports), 'open')
+        "
